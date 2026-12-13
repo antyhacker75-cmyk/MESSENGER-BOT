@@ -191,47 +191,71 @@ if (config.autoRestart) {
 }
 
 (async () => {
-	const { gmailAccount } = config.credentials;
+	const gmailAccount = config.credentials?.gmailAccount || {};
 	const { email, clientId, clientSecret, refreshToken } = gmailAccount;
-	const OAuth2 = google.auth.OAuth2;
-	const OAuth2_client = new OAuth2(clientId, clientSecret);
-	OAuth2_client.setCredentials({ refresh_token: refreshToken });
-	let accessToken;
-	try {
-		accessToken = await OAuth2_client.getAccessToken();
-	}
-	catch (err) {
-		throw new Error(getText("Goat", "googleApiTokenExpired"));
-	}
-	
-	const transporter = nodemailer.createTransport({
-		host: 'smtp.gmail.com',
-		service: 'Gmail',
-		auth: {
-			type: 'OAuth2',
-			user: email,
-			clientId,
-			clientSecret,
-			refreshToken,
-			accessToken
+
+	// Gmail is optional: a missing or expired OAuth token must not stop Messenger.
+	global.utils.transporter = null;
+	global.utils.sendMail = async () => {
+		throw new Error("Gmail is disabled or its OAuth credentials are unavailable.");
+	};
+
+	if (email && clientId && clientSecret && refreshToken) {
+		try {
+			const OAuth2 = google.auth.OAuth2;
+			const OAuth2_client = new OAuth2(clientId, clientSecret);
+			OAuth2_client.setCredentials({ refresh_token: refreshToken });
+			const { token: accessToken } = await OAuth2_client.getAccessToken();
+			if (!accessToken)
+				throw new Error("Google did not return an access token.");
+
+			const transporter = nodemailer.createTransport({
+				host: "smtp.gmail.com",
+				service: "Gmail",
+				auth: {
+					type: "OAuth2",
+					user: email,
+					clientId,
+					clientSecret,
+					refreshToken,
+					accessToken
+				}
+			});
+
+			global.utils.sendMail = async ({ to, subject, text, html, attachments }) => {
+				return transporter.sendMail({
+					from: email,
+					to,
+					subject,
+					text,
+					html,
+					attachments
+				});
+			};
+			global.utils.transporter = transporter;
+			utils.log.success("GOOGLE", "Gmail notifications enabled.");
 		}
-	});
-
-	async function sendMail({ to, subject, text, html, attachments }) {
-		const mailOptions = {
-			from: email,
-			to,
-			subject,
-			text,
-			html,
-			attachments
-		};
-		const info = await transporter.sendMail(mailOptions);
-		return info;
+		catch (err) {
+			utils.log.warn("GOOGLE", `Gmail unavailable; continuing without Gmail: ${err.message}`);
+		}
+	}
+	else {
+		utils.log.warn("GOOGLE", "Gmail credentials not configured; continuing without Gmail.");
 	}
 
-	global.utils.sendMail = sendMail;
-	global.utils.transporter = transporter;
+	// Google Drive is optional too. Drive-dependent commands will report a clear error.
+	if (utils.drive.enabled) {
+		try {
+			utils.drive.parentID = await utils.drive.checkAndCreateParentFolder("GoatBot");
+			utils.log.success("GOOGLE DRIVE", "Google Drive connected.");
+		}
+		catch (err) {
+			utils.log.warn("GOOGLE DRIVE", `Google Drive unavailable; continuing without Drive: ${err.message}`);
+		}
+	}
+	else {
+		utils.log.warn("GOOGLE DRIVE", "Google Drive credentials not configured; continuing without Drive.");
+	}
 
 	const { data: { version } } = await axios.get("https://raw.githubusercontent.com/ntkhang03/Goat-Bot-V2/main/package.json");
 	const currentVersion = require("./package.json").version;
