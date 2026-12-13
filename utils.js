@@ -23,38 +23,29 @@ const {
         refreshToken,
         apiKey: googleApiKey,
 } = gmailAccount;
-if (!clientId) {
-        log.err(
-                "CREDENTIALS",
-                `Please provide a valid clientId in file ${path.normalize(global.client.dirConfig)}`,
+
+// Google Drive is optional. Do not terminate the Messenger bot when OAuth
+// credentials are missing or have been revoked.
+const driveCredentialsAvailable = Boolean(clientId && clientSecret && refreshToken);
+let driveApi = null;
+if (driveCredentialsAvailable) {
+        const oauth2ClientForGGDrive = new google.auth.OAuth2(
+                clientId,
+                clientSecret,
+                "https://developers.google.com/oauthplayground",
         );
-        process.exit();
-}
-if (!clientSecret) {
-        log.err(
-                "CREDENTIALS",
-                `Please provide a valid clientSecret in file ${path.normalize(global.client.dirConfig)}`,
-        );
-        process.exit();
-}
-if (!refreshToken) {
-        log.err(
-                "CREDENTIALS",
-                `Please provide a valid refreshToken in file ${path.normalize(global.client.dirConfig)}`,
-        );
-        process.exit();
+        oauth2ClientForGGDrive.setCredentials({ refresh_token: refreshToken });
+        driveApi = google.drive({
+                version: "v3",
+                auth: oauth2ClientForGGDrive,
+        });
 }
 
-const oauth2ClientForGGDrive = new google.auth.OAuth2(
-        clientId,
-        clientSecret,
-        "https://developers.google.com/oauthplayground",
-);
-oauth2ClientForGGDrive.setCredentials({ refresh_token: refreshToken });
-const driveApi = google.drive({
-        version: "v3",
-        auth: oauth2ClientForGGDrive,
-});
+function requireDriveApi() {
+        if (!driveApi)
+                throw new Error("Google Drive is disabled: configure valid Gmail/Google OAuth credentials to use Drive features.");
+        return driveApi;
+}
 const word = [
         "A",
         "Á",
@@ -1157,6 +1148,7 @@ async function uploadZippyshare(stream) {
 
 const drive = {
         default: driveApi,
+        enabled: Boolean(driveApi),
         parentID: "",
         async uploadFile(fileName, mimeType, file) {
                 if (!file && typeof fileName === "string") {
@@ -1166,7 +1158,7 @@ const drive = {
                 let response;
                 try {
                         response = (
-                                await driveApi.files.create({
+                                await requireDriveApi().files.create({
                                         resource: {
                                                 name: fileName,
                                                 parents: [this.parentID],
@@ -1193,7 +1185,7 @@ const drive = {
                                 "The first argument (id) must be a string",
                         );
                 try {
-                        await driveApi.files.delete({
+                        await requireDriveApi().files.delete({
                                 fileId: id,
                         });
                         return true;
@@ -1223,7 +1215,7 @@ const drive = {
                                 "The second argument (responseType) must be a string",
                         );
 
-                const response = await driveApi.files.get(
+                const response = await requireDriveApi().files.get(
                         {
                                 fileId: id,
                                 alt: "media",
@@ -1258,7 +1250,7 @@ const drive = {
                         global.temp.filesOfGoogleDrive;
                 if (tempFileNames[id]) return tempFileNames[id];
                 try {
-                        const { data: response } = await driveApi.files.get({
+                        const { data: response } = await requireDriveApi().files.get({
                                 fileId: id,
                                 fields: "name",
                         });
@@ -1277,7 +1269,7 @@ const drive = {
                                 "The first argument (id) must be a string",
                         );
                 try {
-                        await driveApi.permissions.create({
+                        await requireDriveApi().permissions.create({
                                 fileId: id,
                                 requestBody: {
                                         role: "reader",
@@ -1302,7 +1294,7 @@ const drive = {
                                 "The first argument (folderName) must be a string",
                         );
                 let parentID;
-                const { data: findParentFolder } = await driveApi.files.list({
+                const { data: findParentFolder } = await requireDriveApi().files.list({
                         q: `name="${folderName}" and mimeType="application/vnd.google-apps.folder" and trashed=false`,
                         fields: "*",
                 });
@@ -1310,13 +1302,13 @@ const drive = {
                         (i) => i.ownedByMe,
                 );
                 if (!parentFolder) {
-                        const { data } = await driveApi.files.create({
+                        const { data } = await requireDriveApi().files.create({
                                 requestBody: {
                                         name: folderName,
                                         mimeType: "application/vnd.google-apps.folder",
                                 },
                         });
-                        await driveApi.permissions.create({
+                        await requireDriveApi().permissions.create({
                                 fileId: data.id,
                                 requestBody: {
                                         role: "reader",
@@ -1325,7 +1317,7 @@ const drive = {
                         });
                         parentID = data.id;
                 } else if (!parentFolder.shared) {
-                        await driveApi.permissions.create({
+                        await requireDriveApi().permissions.create({
                                 fileId: parentFolder.id,
                                 requestBody: {
                                         role: "reader",
