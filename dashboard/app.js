@@ -84,7 +84,6 @@ module.exports = async (api) => {
         } = global.db;
 
         // ===== DYNAMIC ADMIN CONFIG =====
-        let adminConfig = await getAdminConfig();
         // Setup-session access key is supplied only through Render Environment.
         const finalAdminKey = process.env.DASHBOARD_ADMIN_KEY || null;
 
