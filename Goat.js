@@ -268,8 +268,6 @@ if (config.autoRestart) {
 			colors.hex("#eb6a07", "node update")
 		));
 
-	const parentIdGoogleDrive = await utils.drive.checkAndCreateParentFolder("GoatBot");
-	utils.drive.parentID = parentIdGoogleDrive;
 
 	// Always require the standard login.js
 	require(`./bot/login/login.js`);
