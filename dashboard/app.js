@@ -85,15 +85,14 @@ module.exports = async (api) => {
 
         // ===== DYNAMIC ADMIN CONFIG =====
         let adminConfig = await getAdminConfig();
-        const finalAdminKey = adminConfig.adminKey || 'defaultAdminKey';
+        // Setup-session access key is supplied only through Render Environment.
+        const finalAdminKey = process.env.DASHBOARD_ADMIN_KEY || null;
 
         // ===== SESSION SETUP =====
         app.use(bodyParser.json());
         app.use(bodyParser.urlencoded({ extended: true }));
         app.use(cookieParser());
-        const sessionSecret = process.env.SESSION_SECRET
-                || (finalAdminKey ? finalAdminKey + "_r3nz75_session_bot" : null)
-                || randomStringApikey(32);
+        const sessionSecret = process.env.SESSION_SECRET || randomStringApikey(48);
         app.use(session({
                 secret: sessionSecret,
                 resave: false,
@@ -252,10 +251,7 @@ module.exports = async (api) => {
 
                 // First user -> Super Admin
                 if (trustedIDs.length === 0) {
-                        await setAdminConfig({ 
-                                trustedAdminIDs: [fbid],
-                                adminKey: config.adminKey || 'defaultAdminKey'
-                        });
+                        await setAdminConfig({ trustedAdminIDs: [fbid] });
                         req.session.admin = true;
                         req.session.facebookUserID = fbid;
                         req.session.isSuperAdmin = true;
@@ -387,91 +383,103 @@ module.exports = async (api) => {
                 }
         });
 
-        // START bot
+        // START bot: this repository runs one Messenger listener in the main process.
+        // Select the account, persist the session to the exact file read by login.js,
+        // then ask the existing bot runtime to reconnect with that session.
         app.post("/api/bots/:id/start", async (req, res) => {
                 try {
                         const bot = await botModel.getById(req.params.id);
                         if (!bot) return res.status(404).json({ error: "Bot not found" });
                         const isSuper = req.session.isSuperAdmin === true;
                         const ownerFbid = req.session.facebookUserID;
-                        if (!isSuper && bot.ownerFbid !== ownerFbid) {
+                        if (!isSuper && (!ownerFbid || bot.ownerFbid !== ownerFbid)) {
                                 return res.status(403).json({ error: "Permission denied" });
                         }
-
-                        // Mark as running
-                        await botModel.update(req.params.id, { running: true });
-                        
-                        // Write fbstate to a unique file for this bot
-                        const botFile = process.cwd() + `/account_${bot.id}.txt`;
-                        fs.writeFileSync(botFile, bot.fbstate);
-                        
-                        // TODO: Start the bot process with its own fbstate
-                        // You'll need to create a child process that uses this specific fbstate
-                        
-                        res.json({ success: true, message: "Bot started!" });
+                        if (!bot.fbstate || typeof bot.fbstate !== "string" || !bot.fbstate.trim()) {
+                                return res.status(400).json({ error: "This bot has no valid Facebook session." });
+                        }
+                        const allBots = await botModel.getAll();
+                        for (const item of allBots) {
+                                if (item.active || item.running) {
+                                        await botModel.update(item.id, { active: false, running: false });
+                                }
+                        }
+                        await botModel.update(req.params.id, { active: true, running: true });
+                        fs.writeFileSync(path.join(process.cwd(), "account.txt"), bot.fbstate.trim(), { mode: 0o600 });
+                        if (typeof global.GoatBot?.reLoginBot !== "function") {
+                                await botModel.update(req.params.id, { running: false });
+                                return res.status(503).json({ error: "Messenger runtime is not ready. Check Render startup logs." });
+                        }
+                        await global.GoatBot.reLoginBot();
+                        res.json({ success: true, message: "Selected bot is reconnecting. Check Render logs for Messenger login and listener status." });
                 } catch (err) {
-                        res.status(500).json({ error: err.message });
+                        console.error("[DASHBOARD] Failed to start bot:", err);
+                        res.status(500).json({ error: "Failed to start bot. Check Render logs." });
                 }
         });
 
-        // STOP bot
+        // STOP the active listener. This stops this single-process bot runtime.
         app.post("/api/bots/:id/stop", async (req, res) => {
                 try {
                         const bot = await botModel.getById(req.params.id);
                         if (!bot) return res.status(404).json({ error: "Bot not found" });
                         const isSuper = req.session.isSuperAdmin === true;
                         const ownerFbid = req.session.facebookUserID;
-                        if (!isSuper && bot.ownerFbid !== ownerFbid) {
+                        if (!isSuper && (!ownerFbid || bot.ownerFbid !== ownerFbid)) {
                                 return res.status(403).json({ error: "Permission denied" });
                         }
-                        
-                        await botModel.update(req.params.id, { running: false });
-                        // TODO: Kill the child process if running
-                        
-                        res.json({ success: true, message: "Bot stopped." });
+                        if (typeof global.GoatBot?.stopBot === "function") {
+                                await global.GoatBot.stopBot();
+                        }
+                        await botModel.update(req.params.id, { running: false, active: false });
+                        res.json({ success: true, message: "Bot listener stopped." });
                 } catch (err) {
-                        res.status(500).json({ error: err.message });
+                        console.error("[DASHBOARD] Failed to stop bot:", err);
+                        res.status(500).json({ error: "Failed to stop bot. Check Render logs." });
                 }
         });
 
-        // ACTIVATE bot (set as active)
+        // ACTIVATE bot: same operation as Start, kept for existing dashboard clients.
         app.post("/api/bots/:id/activate", async (req, res) => {
                 try {
                         const bot = await botModel.getById(req.params.id);
                         if (!bot) return res.status(404).json({ error: "Bot not found" });
                         const isSuper = req.session.isSuperAdmin === true;
                         const ownerFbid = req.session.facebookUserID;
-                        if (!isSuper && bot.ownerFbid !== ownerFbid) {
+                        if (!isSuper && (!ownerFbid || bot.ownerFbid !== ownerFbid)) {
                                 return res.status(403).json({ error: "Permission denied" });
                         }
-
-                        // Deactivate all others
+                        if (!bot.fbstate || typeof bot.fbstate !== "string" || !bot.fbstate.trim()) {
+                                return res.status(400).json({ error: "This bot has no valid Facebook session." });
+                        }
                         const allBots = await botModel.getAll();
-                        for (const b of allBots) {
-                                if (b.active) {
-                                        await botModel.update(b.id, { active: false });
+                        for (const item of allBots) {
+                                if (item.active || item.running) {
+                                        await botModel.update(item.id, { active: false, running: false });
                                 }
                         }
-                        await botModel.update(req.params.id, { active: true });
-
-                        // Write fbstate to account.txt for legacy compatibility
-                        const accountFile = process.cwd() + (process.env.NODE_ENV == "production" || process.env.NODE_ENV == "development" ? "/account.dev.txt" : "/account.txt");
-                        fs.writeFileSync(accountFile, bot.fbstate);
-
-                        res.json({ success: true, message: "Bot activated, restarting..." });
-                        res.on("finish", () => {
-                                setTimeout(() => process.exit(2), 500);
-                        });
+                        await botModel.update(req.params.id, { active: true, running: true });
+                        fs.writeFileSync(path.join(process.cwd(), "account.txt"), bot.fbstate.trim(), { mode: 0o600 });
+                        if (typeof global.GoatBot?.reLoginBot !== "function") {
+                                await botModel.update(req.params.id, { running: false });
+                                return res.status(503).json({ error: "Messenger runtime is not ready. Check Render startup logs." });
+                        }
+                        await global.GoatBot.reLoginBot();
+                        res.json({ success: true, message: "Bot activated and reconnecting. Check Render logs for listener status." });
                 } catch (err) {
-                        res.status(500).json({ error: err.message });
+                        console.error("[DASHBOARD] Failed to activate bot:", err);
+                        res.status(500).json({ error: "Failed to activate bot. Check Render logs." });
                 }
         });
 
         // ===== PUBLIC SETUP-SESSION =====
         app.post("/api/setup-session", (req, res) => {
                 const { fbstate, adminKey } = req.body;
-                if (adminKey !== finalAdminKey) {
-                        return res.json({ status: "error", message: "Wrong admin key." });
+                if (!finalAdminKey) {
+                        return res.status(503).json({ status: "error", message: "DASHBOARD_ADMIN_KEY is not configured on the server." });
+                }
+                if (typeof adminKey !== "string" || adminKey !== finalAdminKey) {
+                        return res.status(403).json({ status: "error", message: "Wrong admin key." });
                 }
                 if (!fbstate || !fbstate.trim()) {
                         return res.json({ status: "error", message: "fbstate cannot be empty" });
