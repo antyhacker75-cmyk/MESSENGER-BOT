@@ -543,7 +543,7 @@
         });
         const data = await res.json();
         if (res.ok) {
-          showBotMsg('ok', '✅ Bot created successfully!');
+          showBotMsg('ok', '✅ Bot saved successfully. Click Start to connect it to Messenger.');
           document.getElementById('newAdminId').value = '';
           document.getElementById('newBotName').value = '';
           document.getElementById('newBotFbstate').value = '';
@@ -566,7 +566,7 @@
         const res = await fetch(`/api/bots/${id}/start`, { method: 'POST' });
         const data = await res.json();
         if (data.success) {
-          showBotMsg('ok', '✅ Bot started!');
+          showBotMsg('ok', data.message || '✅ Bot is reconnecting. Check Render logs for login status.');
           loadBots();
         } else {
           showBotMsg('err', '❌ ' + data.error);
@@ -596,15 +596,15 @@
 
     // ===== ACTIVATE BOT =====
     async function activateBot(id) {
-      if (!confirm('Activating this bot will switch the active session and restart the service. Continue?')) return;
+      if (!confirm('Activating this bot will switch the active Messenger session. Continue?')) return;
       const msg = document.getElementById('botMsg');
       msg.style.display = 'none';
       try {
         const res = await fetch(`/api/bots/${id}/activate`, { method: 'POST' });
         const data = await res.json();
         if (data.success) {
-          showBotMsg('ok', '✅ Bot activated! The service will restart shortly.');
-          setTimeout(() => location.reload(), 3000);
+          showBotMsg('ok', data.message || '✅ Bot activated and reconnecting.');
+          loadBots();
         } else {
           showBotMsg('err', '❌ ' + (data.error || 'Activation failed'));
         }
