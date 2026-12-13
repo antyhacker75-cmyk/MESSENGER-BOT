@@ -1410,4 +1410,10 @@ async function startBot(loginWithEmail) {
 }
 
 global.GoatBot.reLoginBot = startBot;
+global.GoatBot.stopBot = async function () {
+        if (global.GoatBot.Listening) {
+                await stopListening();
+                global.GoatBot.Listening = null;
+        }
+};
 startBot();
